@@ -1,59 +1,39 @@
 import os
 
+from dotenv import load_dotenv
 from langchain_classic import hub
 from langchain_classic.agents import AgentExecutor
 from langchain_classic.agents.react.agent import create_react_agent
 from langchain_ollama import ChatOllama
 from langchain_tavily import TavilySearch
-
 from langsmith import Client
-from langchain_core.prompts import PromptTemplate
 
-from dotenv import load_dotenv
+from langchain_core.output_parsers.pydantic import PydanticOutputParser
+from langchain_core.prompts import PromptTemplate
+from langchain_core.runnables import RunnableLambda
+
+from prompt import REACT_PROMPT_WITH_FORMAT_INSTRUCTIONS
+from schemas import AgentResponse
 
 load_dotenv()
 
 tools = [TavilySearch()]
-llm = ChatOllama(model="llama3.2:latest", temperature=0)
+llm = ChatOllama(model="gemma3:1b", temperature=0)
+structured_llm = llm.with_structured_output(AgentResponse)
 
-client = Client(api_key=os.getenv("LANGSMITH_API_KEY"))
-prompt = """
-Answer the following questions as best you can. You have access to the following tools:
-
-{tools}
-
-Use the following format:
-
-Question: the input question you must answer
-Thought: you should always think about what to do
-Action: the action to take, should be one of [{tool_names}]
-Action Input: the input to the action
-Observation: the result of the action
-... (this Thought/Action/Action Input/Observation can repeat N times)
-Thought: I now know the final answer
-Final Answer: the final answer to the original input question
-
-Begin!
-
-Question: {input}
-Thought:{agent_scratchpad}
-"""
-
-react_prompt = PromptTemplate(
-    template=prompt,
-    input_variables=["input", "tools", "tool_names", "agent_scratchpad"],
-)
-
+react_prompt = PromptTemplate(template=REACT_PROMPT_WITH_FORMAT_INSTRUCTIONS, input_variables=["input", "tools", "tool_names", "agent_scratchpad"]).partial(format_instructions="")
 
 agent = create_react_agent(llm=llm, tools=tools, prompt=react_prompt)
 
-agent_executor = AgentExecutor(agent=agent, tools=tools, verbose=True)
-chain = agent_executor
+agent_executor = AgentExecutor(agent=agent, tools=tools, verbose=True, handle_parsing_errors=True)
+extract_output = RunnableLambda(lambda x: x["output"])
+chain = agent_executor | extract_output | structured_llm
+
 
 def main():
     result = chain.invoke(
         input={
-            "input": "search for 3 jobs job listings for an software engineer in Lisbon on Linkedin, and list their details as well as the link to the job posting.",
+            "input": "search for 2 jobs job listings for an software engineer in Lisbon, and list their details as well as the link to the job posting.",
         }
     )
     print(result)
